@@ -224,10 +224,12 @@ def held(state):
     return {item['ref']: item['broker'] for item in records.unsent(state) if state['brokers'][state['requests'][item['ref']]['broker']].get('unseen')}
 
 
-def send_queue(state, limit, first_letters=True, *, first_refs=None, scheduled=False):
+def send_queue(state, limit, first_letters=True, *, first_refs=None, scheduled=False, only=None):
     """A reviewed batch is limited to those exact first letters, even when the set is empty."""
     blocked = held(state)
     items = [item for item in records.unsent(state) if item['ref'] not in blocked and (first_letters or item['label'] != 'request')]
+    if only is not None:  # exactly the (reference, label) pairs someone approved
+        items = [i for i in items if (i['ref'], i['label']) in only]
     # One the mail server refused goes last, so it never takes the place of one that was not tried.
     refused = lambda item: bool(state['requests'][item['ref']].get('send_refused'))
     items.sort(key=refused)
@@ -241,13 +243,13 @@ def send_queue(state, limit, first_letters=True, *, first_refs=None, scheduled=F
 REFUSED = ' (refused: '  # marks a result of send_all that did not go out
 
 
-def send_all(state, limit=20, password=None, interactive=False, first_letters=True, *, first_refs=None, scheduled=False):
+def send_all(state, limit=20, password=None, interactive=False, first_letters=True, *, first_refs=None, scheduled=False, only=None):
     """Send what is waiting: follow-ups first, then first letters, up to the limit. Each one is recorded the moment
     the mail server accepts it and the record is saved, so stopping half way never sends anything twice.
     An address the server refuses is a bounce, as if they had written back, and never holds up the rest. A letter it
     refuses for another reason stays queued, behind the others, and is named in the result with the server's words."""
     profile = person.need_profile(state)
-    items, done = send_queue(state, limit, first_letters=first_letters, first_refs=first_refs, scheduled=scheduled), []
+    items, done = send_queue(state, limit, first_letters=first_letters, first_refs=first_refs, scheduled=scheduled, only=only), []
     not_taken = []
     items = [dict(i, sender=person.for_broker(profile, state['brokers'][state['requests'][i['ref']]['broker']])['email']) for i in items]
 
