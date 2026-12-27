@@ -28,10 +28,17 @@ class ApprovalTests(unittest.TestCase):
         tracker.prepare(state, 5)
         storage.save(state)
         self.sent, self.mailed = [], []
+        self.mark_done = approve.mark_done
+        done = patch.object(approve, 'mark_done', lambda *a: None)
+        done.start()
+        self.addCleanup(done.stop)
+        look = patch.object(approve.webforms, 'look', lambda *a, **k: {'status': 'captcha', 'asks_for': [], 'note': ''})
+        look.start()
+        self.addCleanup(look.stop)
         routine = patch.object(tracker, 'routine', lambda state, *a, **k: {'forms_waiting': 0, 'complaints_ready': 0, 'notes': []})
         routine.start()
         self.addCleanup(routine.stop)
-        for target, name, value in ((approve, 'mail', lambda p, to, subject, body: self.mailed.append((to, subject, body))),
+        for target, name, value in ((approve, 'mail', lambda p, to, subject, body, page=None: self.mailed.append((to, subject, body, page))),
                                     (approve.outbound, 'smtp_send', self.smtp)):
             p = patch.object(target, name, value)
             p.start()
@@ -51,7 +58,7 @@ class ApprovalTests(unittest.TestCase):
             approve.daily()
             approve.check()
         self.assertEqual(self.sent, [])
-        self.assertIn('Approve 2 letters', self.mailed[0][1])
+        self.assertIn('Approve 2 requests', self.mailed[0][1])
 
     def test_hourly_mails_only_what_is_new(self):
         approve.daily()
@@ -67,7 +74,7 @@ class ApprovalTests(unittest.TestCase):
                 approve.daily(hourly=True)
                 approve.daily(hourly=True)
         self.assertEqual(len(self.mailed), count + 1)
-        self.assertIn('Approve 1 letters', self.mailed[-1][1])
+        self.assertIn('Approve 1 requests', self.mailed[-1][1])
         self.assertEqual(self.sent, [])
 
     def test_a_new_form_is_emailed_once(self):
@@ -82,7 +89,7 @@ class ApprovalTests(unittest.TestCase):
             approve.daily(hourly=True)
             approve.daily(hourly=True)
         self.assertEqual(len(self.mailed), count + 1)
-        self.assertIn(ref, self.mailed[-1][2])
+        self.assertIn('done%20' + ref, self.mailed[-1][3])
 
     def test_unapproved_letters_are_not_piled_on(self):
         limits = []
@@ -105,6 +112,84 @@ class ApprovalTests(unittest.TestCase):
                 with patch.object(approve, 'download', lambda path: new), patch.object(approve, 'passes_tests', lambda f: passes):
                     approve.update_lists(root)
                 self.assertEqual((root / approve.LISTS[0]).read_bytes(), kept)
+
+    def test_form_is_submitted_once_and_only_after_yes(self):
+        state = storage.load()
+        ref, request = next(iter(state['requests'].items()))
+        request.update(state='form')
+        storage.save(state)
+        approve.webforms.save({ref: {'ref': ref, 'status': 'fillable'}})
+        filled = []
+        def fill(url, profile, address, *more):
+            filled.append(url)
+            return {'submitted': True, 'note': 'ok'}
+        with patch.object(approve.webforms, 'fill', fill), patch.object(approve.formcheck, 'request_form', lambda s, r: 'https://form.example.com/'):
+            approve.daily()
+            self.assertEqual(filled, [])
+            self.assertIn('Fill in web form', self.mailed[-1][2])
+            self.reply('yes')
+            self.reply('yes')
+        self.assertEqual(filled, ['https://form.example.com/'])
+        self.assertEqual(storage.load()['requests'][ref]['state'], 'sent')
+
+    def test_done_button_crosses_a_form_off(self):
+        state = storage.load()
+        ref, request = next(iter(state['requests'].items()))
+        request.update(state='form')
+        storage.save(state)
+        with patch.object(approve, 'replies_from', lambda p, a, code: [('<d>', 'done ' + ref)] if code == 'Form done' else []):
+            self.mark_done(*approve.settings())
+        self.assertEqual(storage.load()['requests'][ref]['state'], 'sent')
+
+    def test_email_escapes_what_brokers_and_pages_say(self):
+        page = approve.pretty.render([('card', '<b>x</b>', '<script>', [('Open', 'javascript:alert(1)')])])[1]
+        self.assertNotIn('<script>', page)
+        self.assertNotIn('href="javascript', page)
+
+    def test_only_the_brokers_own_confirmation_links_are_opened(self):
+        message = approve.email.message_from_string(
+            'Content-Type: text/html\n\n<a href="https://privacy.alpha.com/verify?t=1">Verify</a>'
+            '<a href="https://alpha.com.evil.net/verify">Verify</a><a href="https://alpha.com/unsubscribe?confirm=1">x</a>'
+            '<a href="https://alpha.com/about">About us</a>'
+            '<a href="http://tracker.example.net/c">https://alpha.com/verify_email/2</a>'
+            '<a href="https://alpha.datagrail.io/verification?d=3">Verify</a><a href="https://other.datagrail.io/verification">Verify</a>',
+            policy=approve.email.policy.default)
+        self.assertEqual(approve.verify.links(message, {'alpha.com'}), ['https://privacy.alpha.com/verify?t=1',
+                         'https://alpha.com/verify_email/2', 'https://alpha.datagrail.io/verification?d=3'])
+
+    def test_captcha_form_becomes_a_letter_only_to_the_brokers_own_address(self):
+        state = storage.load()
+        ref, request = next(iter(state['requests'].items()))
+        broker = state['brokers'][request['broker']]
+        broker.update(email='', website='https://alpha.example.com')
+        request.update(state='draft', via='form')
+        for address, kept in (('privacy@example.net', ''), ('someone@gmail.com', ''), ('privacy ( at ) alpha.example dot com', 'privacy@alpha.example.com')):
+            approve.webforms.save({ref: {'ref': ref, 'status': 'captcha', 'url': 'https://alpha.example.com/optout'}})
+            with patch.object(approve.webforms, 'find_email', lambda url: {'email': address, 'page': url}):
+                approve.webforms.to_letters(state, [])
+            self.assertEqual(broker['email'], kept)
+        self.assertNotIn('via', request)
+        self.assertIn((ref, 'request'), [(i['ref'], i['label']) for i in tracker.send_queue(state, 10)])
+        # The next refresh of the list, which has no address for it, keeps the one found.
+        tracker.roster.take(state, {request['broker']: {'name': broker['name'], 'email': '', 'website': broker['website']}})
+        self.assertEqual(state['brokers'][request['broker']]['email'], kept)
+
+    def test_search_crosses_off_nothing_found_and_keeps_only_the_sites_own_listing(self):
+        state = storage.load()
+        (one, first), (two, second) = list(state['requests'].items())
+        for request in (first, second):
+            request.update(state='draft', via='form')
+        approve.webforms.save({r: {'ref': r, 'status': 'needs_record', 'url': 'https://people.example.com/optout'} for r in (one, two)})
+        answers = iter([{'result': 'none', 'listings': [], 'note': ''}, {'result': 'match', 'note': '', 'listings': [
+            {'url': 'https://people.example.net/x', 'shows': 'other site'}, {'url': 'https://people.example.com/r/1', 'shows': 'age 30'}]}])
+        with patch.object(approve.webforms, 'find_listing', lambda *a: next(answers)), patch.object(approve.webforms, 'ThreadPoolExecutor') as pool:
+            pool.return_value.__enter__.return_value.map = map
+            approve.webforms.search_listings(state, [])
+        self.assertEqual(len(state['skip']), 1)
+        items = approve.form_items(state)
+        self.assertEqual(len(items), 1)
+        self.assertIn('https://people.example.com/r/1', items[0]['body'])
+        self.assertNotIn('example.net', items[0]['body'])
 
     def test_only_the_approved_letter_is_sent_once(self):
         approve.daily()

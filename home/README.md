@@ -5,8 +5,19 @@
 `approve.py lists` (weekly) fetches the project's newest broker lists, data only. Code updates stay manual.
 `approve.py check` reads your answer and sends exactly what you approved. Nothing goes to a broker without it.
 
+The emails have buttons that write the reply for you, and a to-do list of forms with an "I did it" button.
 Reply `yes`, `no 3` (hold number 3, send the rest) or `no`. A code expires after 7 days or when a newer list is sent.
 A reply the tool cannot read is shown to Claude, with no tools, which only picks a category.
+
+## Web forms
+
+`forms.py` uses Claude with a headless browser (Node and `@playwright/mcp` under `~/.local/opt`). It surveys new forms
+without your details. Forms with no CAPTCHA, ID or account join the approval email, and are submitted after your `yes`
+with only your name, one email, state and country. The rest are listed for you.
+
+Approved forms are submitted once for each of your "other emails". To have confirmation links opened too, add
+`export FDB_VERIFY_MAIL='you@example.com=apppassword;other@example.org=apppassword'` to the settings file. An app password
+opens the whole mailbox. See `verify.py` for what it reads.
 
 ## Set up
 

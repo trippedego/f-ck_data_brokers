@@ -126,6 +126,8 @@ def smtp_send(profile, items, password=None, sent=lambda item, bounced=False, re
             if number:
                 time.sleep(2)  # no need to look like the spammers we are writing to
             message = ready_message(profile, item, copy=True)
+            if item.get('html'):  # only mail to yourself has this; letters to brokers are plain text
+                message.add_alternative(item['html'], subtype='html')
             refused, not_now = {}, None
             try:
                 refused = server.send_message(message) or {}  # with a Bcc, a dead broker address no longer refuses the whole message
