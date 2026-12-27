@@ -163,12 +163,14 @@ class ApprovalTests(unittest.TestCase):
         broker = state['brokers'][request['broker']]
         broker.update(email='', website='https://alpha.example.com')
         request.update(state='draft', via='form')
+        state['asked_forms'] = [ref]
         for address, kept in (('privacy@example.net', ''), ('someone@gmail.com', ''), ('privacy ( at ) alpha.example dot com', 'privacy@alpha.example.com')):
             approve.webforms.save({ref: {'ref': ref, 'status': 'captcha', 'url': 'https://alpha.example.com/optout'}})
             with patch.object(approve.webforms, 'find_email', lambda url: {'email': address, 'page': url}):
                 approve.webforms.to_letters(state, [])
             self.assertEqual(broker['email'], kept)
         self.assertNotIn('via', request)
+        self.assertEqual(state['asked_forms'], [])
         self.assertIn((ref, 'request'), [(i['ref'], i['label']) for i in tracker.send_queue(state, 10)])
         # The next refresh of the list, which has no address for it, keeps the one found.
         tracker.roster.take(state, {request['broker']: {'name': broker['name'], 'email': '', 'website': broker['website']}})

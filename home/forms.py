@@ -100,6 +100,8 @@ def use_email(state, ref, address, page):
             now.clear()
             now.update(was)
         return False
+    if ref in state.get('asked_forms', []):  # if they answer "use our form", you hear about it again
+        state['asked_forms'].remove(ref)
     records.log(request, 'Found ' + address + ' on ' + page + ': written as a letter instead of a form.')
     return True
 

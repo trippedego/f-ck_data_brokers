@@ -110,7 +110,7 @@ def form_items(state):
         if seen.get('listing'):
             typed.update(listing=seen['listing'], shows=seen.get('shows', ''))
         items.append({'ref': ref, 'label': 'form', 'broker': state['brokers'][request['broker']]['name'],
-                      'to': formcheck.request_form(state, request), 'subject': 'web form', 'body': json.dumps(typed)})
+                      'to': seen.get('form') or formcheck.request_form(state, request), 'subject': 'web form', 'body': json.dumps(typed)})
     return items
 
 
