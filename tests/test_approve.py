@@ -193,6 +193,20 @@ class ApprovalTests(unittest.TestCase):
         self.assertIn('https://people.example.com/r/1', items[0]['body'])
         self.assertNotIn('example.net', items[0]['body'])
 
+    def test_forms_are_repeated_when_old_or_reminded(self):
+        state = storage.load()
+        (one, first), (two, second) = list(state['requests'].items())
+        now = approve.time.time()
+        first.update(state='sent', via='form', sent_at=now - 200 * 86400)
+        second.update(state='form', via='form', sent_at=now - 50 * 86400)
+        approve.webforms.save({r: {'ref': r, 'status': 'fillable', 'done': ['a@example.com']} for r in (one, two)})
+        approve.repeat_forms(state)
+        self.assertEqual((first['state'], first['sent_at']), ('draft', 0))
+        self.assertEqual(approve.webforms.surveyed(), {two: {'ref': two, 'status': 'fillable'}})
+        second.update(state='sent')
+        approve.repeat_forms(state)
+        self.assertEqual(second['state'], 'sent')
+
     def test_only_the_approved_letter_is_sent_once(self):
         approve.daily()
         self.reply('no 1\n\n> yes')

@@ -114,6 +114,31 @@ def form_items(state):
     return items
 
 
+def repeat_forms(state):
+    """Brokers re-list people, so a form is sent again after as long as the tool waits to repeat a letter.
+    A form that comes back sooner, as the tool's reminder, is offered to the NUC again."""
+    found, changed = webforms.surveyed(), False
+    for ref, request in state['requests'].items():
+        broker = state['brokers'][request['broker']]
+        old = (request.get('via') == 'form' and request.get('sent_at') and request['broker'] not in state.get('skip', [])
+               and request['sent_at'] < time.time() - tracker.AGAIN_DAYS * 86400
+               and (request['state'] in ('sent', 'acknowledged', 'form')
+                    # With an address, the tool itself writes to these again.
+                    or request['state'] in ('done', 'no_record') and not broker.get('email')))
+        if old:
+            request.update(state='draft', sent_at=0, due_at=0)
+            request.pop('reminded', None)
+            records.log(request, 'Time to ask again.')
+            changed |= found.pop(ref, None) is not None  # looked at afresh: the page may have changed
+            state['asked_forms'] = [r for r in state.get('asked_forms', []) if r != ref]
+        elif request['state'] == 'form' and request.get('sent_at'):
+            seen = found.get(ref, {})
+            if seen.get('status') != 'failed' and seen.pop('done', None):
+                changed = True
+    if changed:
+        webforms.save(found)
+
+
 def pending_file():
     return storage.record_file('pending.json')
 
@@ -240,6 +265,7 @@ def daily(preview=False, hourly=False):
         finally:
             replies.classify = original
         if not preview:
+            repeat_forms(state)
             try:
                 webforms.survey(state, 10)
                 webforms.to_letters(state, notes, 10)

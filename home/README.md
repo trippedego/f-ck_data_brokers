@@ -15,6 +15,7 @@ A reply the tool cannot read is shown to Claude, with no tools, which only picks
 without your details. Forms with no CAPTCHA, ID or account join the approval email, and are submitted after your `yes`
 with only your name, one email, state and country. The rest are listed for you.
 
+Forms are sent again after 180 days, and after the tool's reminder.
 Approved forms are submitted once for each of your "other emails". To have confirmation links opened too, add
 `export FDB_VERIFY_MAIL='you@example.com=apppassword;other@example.org=apppassword'` to the settings file. An app password
 opens the whole mailbox. See `verify.py` for what it reads.
