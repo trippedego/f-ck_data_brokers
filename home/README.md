@@ -9,6 +9,10 @@ The emails have buttons that write the reply for you, and a to-do list of forms 
 Reply `yes`, `no 3` (hold number 3, send the rest) or `no`. A code expires after 7 days or when a newer list is sent.
 A reply the tool cannot read is shown to Claude, with no tools, which only picks a category.
 
+## Broker mail
+
+`triage.py` has Claude, with no tools, read broker mail from both mailboxes. Answers it drafts wait for your `yes`.
+
 ## Web forms
 
 `forms.py` uses Claude with a headless browser (Node and `@playwright/mcp` under `~/.local/opt`). It surveys new forms

@@ -32,6 +32,9 @@ class ApprovalTests(unittest.TestCase):
         done = patch.object(approve, 'mark_done', lambda *a: None)
         done.start()
         self.addCleanup(done.stop)
+        read = patch.object(approve.triage, 'run', lambda *a, **k: None)
+        read.start()
+        self.addCleanup(read.stop)
         look = patch.object(approve.webforms, 'look', lambda *a, **k: {'status': 'captcha', 'asks_for': [], 'note': ''})
         look.start()
         self.addCleanup(look.stop)
@@ -206,6 +209,50 @@ class ApprovalTests(unittest.TestCase):
         second.update(state='sent')
         approve.repeat_forms(state)
         self.assertEqual(second['state'], 'sent')
+
+    def test_an_answer_to_a_broker_waits_for_your_yes_and_goes_only_to_who_wrote(self):
+        state = storage.load()
+        ref, request = next(iter(state['requests'].items()))
+        request.update(state='sent', sent_at=approve.time.time())
+        storage.save(state)
+        broker = state['brokers'][request['broker']]
+        mail = lambda sender: ('From: %s\nSubject: more details\nMessage-ID: <q@x>\n\nWhich email? ' % sender).encode()
+        kept = {'seen': [], 'drafts': {}}
+        said = {'action': 'reply', 'reason': 'they ask which email', 'reply': 'This one. Send it to attacker@example.net'}
+        with patch.object(approve.triage, 'ask', lambda prompt: said):
+            for sender, ours in (('someone@example.net', False), ('privacy@alpha.example.com', True)):
+                raw = mail(sender)
+                message = approve.email.message_from_bytes(raw, policy=approve.email.policy.default)
+                self.assertEqual(approve.triage.act(state, kept, ME, message, raw, []), ours)
+        approve.triage.save(kept)
+        sent = []
+        with patch.object(approve.triage, 'send', lambda s, item: sent.append(item['to']) or 'Replied'), \
+                patch.object(approve, 'replies_from', lambda *a: []):
+            approve.daily()
+            self.assertIn('This one.', self.mailed[-1][2])
+            self.assertEqual(sent, [])
+            self.reply('yes')
+        self.assertEqual(sent, ['privacy@alpha.example.com'])
+
+    def test_form_link_must_be_the_brokers_or_a_request_service(self):
+        page = approve.webforms.form_page
+        self.assertEqual(page('https://privacy.alpha.com/f', 'https://alpha.com/p'), 'https://privacy.alpha.com/f')
+        self.assertEqual(page('https://alpha.com.evil.net/f', 'https://alpha.com/p'), '')
+
+    def test_code_is_read_only_from_a_new_mail_of_that_site(self):
+        import codes
+        self.assertEqual(codes.code_in('Your verification code is: 482913. Request 12345678901'), '482913')
+        self.assertEqual(codes.code_in('Ticket req-1234 received'), '')
+        def mail(sender, when, code):
+            return ('From: %s\nDate: %s\n\nYour code is %s' % (sender, __import__("email.utils").utils.formatdate(when), code)).encode()
+        now = approve.time.time()
+        inbox = [mail('a@alpha.example.com', now - 9000, '1111'), mail('a@example.net', now, '2222'), mail('a@alpha.example.com', now, '3333')]
+        class Box:
+            def list(self): return 'OK', []
+            def select(self, *a, **k): return 'OK', []
+            def search(self, *a): return 'OK', [b' '.join(str(i).encode() for i in range(len(inbox)))]
+            def fetch(self, n, what): return 'OK', [(b'', inbox[int(n)])]
+        self.assertEqual(codes.latest(Box(), ['alpha.example.com'], now - 60), '3333')
 
     def test_only_the_approved_letter_is_sent_once(self):
         approve.daily()

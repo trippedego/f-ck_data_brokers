@@ -28,6 +28,7 @@ sys.path.insert(1, str(Path(__file__).resolve().parent))
 
 import forms as webforms  # noqa: E402
 import pretty  # noqa: E402
+import triage  # noqa: E402
 import verify  # noqa: E402
 
 from fuck_data_brokers import addresses, errors, formcheck, inbound, mailsettings, outbound, person, records, replies, storage, tracker  # noqa: E402
@@ -65,7 +66,6 @@ def with_claude(classify, notes):
         except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as problem:
             notes.append('Claude could not be asked about a reply (' + type(problem).__name__ + ').')
             return 'unclear'
-        notes.append('Claude read a reply from ' + str(letter.get('company')) + ' as: ' + kind + '.')
         return kind
     return read
 
@@ -162,7 +162,7 @@ def todo(state, forms):
         warning, hold = formcheck.saved_check(state, request)
         note = (why.get(seen.get('status'), '') + ' ' + (seen.get('note', '') if seen.get('status') == 'failed' else '')).strip()
         blocks.append(('card', state['brokers'][request['broker']]['name'], ('CHECK FIRST: ' + warning + ' ' if hold else '') + note,
-                       [('Open form', formcheck.request_form(state, request)), done_button(state['profile'], request['ref'])]))
+                       [('Open form', seen.get('form') or formcheck.request_form(state, request)), done_button(state['profile'], request['ref'])]))
     return blocks
 
 
@@ -181,7 +181,10 @@ def summary(state, items, code, notes, done, forms=()):
             blocks.append(('p', tracker.LETTERS_WARNING + ' Saying yes accepts this.'))
         names = {'request': 'New request', 'form': 'Fill in web form'}
         def line(n, i):
-            text = '%d. %s: %s <%s>' % (n, names.get(i['label']) or records.mail_label(i['label']), i['broker'], i['to'])
+            name = names.get(i['label']) or ('Answer their mail' if i['label'].startswith('draft-') else records.mail_label(i['label']))
+            text = '%d. %s: %s <%s>' % (n, name, i['broker'], i['to'])
+            if i['label'].startswith('draft-'):
+                text += '\n    why: %s\n    sends from: %s' % (i['why'], i['account'])
             typed = json.loads(i['body']) if i['label'] == 'form' else {}
             if typed.get('may also give'):
                 text += '\n    may also give: ' + ', '.join(typed['may also give'])
@@ -202,7 +205,7 @@ def summary(state, items, code, notes, done, forms=()):
     if extra:
         blocks += [('h', 'Notes')] + [('p', n) for n in extra]
     if state.get('to_read'):
-        blocks += [('h', 'Read these in the broker mailbox')] + [('p', line) for line in state['to_read']]
+        blocks += [('h', 'Needs you')] + [('p', line) for line in state['to_read']]
     # First letters differ only in names and references, so each wording is shown once. Follow-ups are all shown.
     shown, letters = set(), []
     for n, item in enumerate(items, 1):
@@ -261,10 +264,13 @@ def daily(preview=False, hourly=False):
         try:
             # Top up to LIMIT, so letters you have not approved do not pile up day after day.
             unsent = sum(i['label'] == 'request' for i in tracker.send_queue(state, sys.maxsize, scheduled=True))
+            earlier = list(state.get('to_read', []))
             done = read_only(state, notes) if hourly else tracker.routine(state, max(0, LIMIT - unsent), send=False, read=True)
         finally:
             replies.classify = original
         if not preview:
+            state['to_read'] = earlier  # what the tool would hand to you, Claude reads instead
+            triage.run(state, notes, approver)
             repeat_forms(state)
             try:
                 webforms.survey(state, 10)
@@ -274,7 +280,7 @@ def daily(preview=False, hourly=False):
                 notes.append('New forms were not looked at: ' + type(problem).__name__)
         storage.save(state)
         items = tracker.send_queue(state, LIMIT, scheduled=True)
-        fillable = form_items(state)
+        fillable = form_items(state) + triage.items(state)
         if hourly:
             asked = state.get('asked', [])
             waiting = json.loads(pending_file().read_text(encoding='utf-8'))['items'] if pending_file().exists() else []
@@ -427,11 +433,13 @@ def check():
                 continue
             chosen = [pending['items'][n - 1] for n in sorted(numbers)]
             # Only what still reads exactly as it did in your email.
-            now = {(i['ref'], i['label']): digest(i) for i in records.unsent(state) + form_items(state)}
+            drafts = triage.items(state)
+            now = {(i['ref'], i['label']): digest(i) for i in records.unsent(state) + form_items(state) + drafts}
             only = {(ref, label) for ref, label, seen in chosen if now.get((ref, label)) == seen}
             results, stuck = [], []
             to_fill = [i for i in form_items(state) if (i['ref'], 'form') in only]
-            only = {(ref, label) for ref, label in only if label != 'form'}
+            to_answer = [i for i in drafts if (i['ref'], i['label']) in only]
+            only = {(ref, label) for ref, label in only if label != 'form' and not label.startswith('draft-')}
             if only:
                 if any(label == 'request' for _, label in only):
                     tracker.accept_letters_warning(state)
@@ -443,6 +451,11 @@ def check():
                 storage.save(state)
             path.unlink()  # before the forms, so a form is never submitted twice
             sent = len([r for r in results if tracker.REFUSED not in r])
+            for item in to_answer:
+                line = triage.send(state, item)
+                sent += 'did NOT send' not in line
+                results.append(line)
+                storage.save(state)
             found = webforms.surveyed()
             for item in to_fill:
                 seen = found[item['ref']]
@@ -467,7 +480,7 @@ def check():
                     state['asked_forms'] = [r for r in state.get('asked_forms', []) if r != item['ref']]
                     storage.save(state)
                 results.append('%s web form %s: %s' % (item['broker'], 'submitted' if filled['submitted'] else 'NOT submitted', filled['note']))
-            left = len(chosen) - len(only) - len(to_fill)
+            left = len(chosen) - len(only) - len(to_fill) - len(to_answer)
             blocks = [('h', 'Sent %d of %d requests' % (sent, len(pending['items'])))]
             blocks += todo(state, [r for r in records.forms_waiting(state) if r['ref'] in stuck])
             if to_fill:
