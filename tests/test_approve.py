@@ -253,6 +253,15 @@ class ApprovalTests(unittest.TestCase):
             def search(self, *a): return 'OK', [b' '.join(str(i).encode() for i in range(len(inbox)))]
             def fetch(self, n, what): return 'OK', [(b'', inbox[int(n)])]
         self.assertEqual(codes.latest(Box(), ['alpha.example.com'], now - 60), '3333')
+        inbox[:] = [('From: a@alpha.example.com\nDate: %s\n\nVerify: https://alpha.example.com/verify?t=1'
+                     % __import__("email.utils").utils.formatdate(now)).encode()]
+        self.assertEqual(codes.latest(Box(), ['alpha.example.com'], now - 60), 'https://alpha.example.com/verify?t=1')
+        # A sister address may send a link to the site itself, but no code and no link elsewhere.
+        when = __import__("email.utils").utils.formatdate(now)
+        for body, got in (('Verify: https://example.com/verify?t=2', 'https://example.com/verify?t=2'),
+                          ('Your code is 4444 https://example.net/verify', '')):
+            inbox[:] = [('From: a@example.org\nDate: %s\n\n%s' % (when, body)).encode()]
+            self.assertEqual(codes.latest(Box(), ['example.com'], now - 60), got)
 
     def test_only_the_approved_letter_is_sent_once(self):
         approve.daily()

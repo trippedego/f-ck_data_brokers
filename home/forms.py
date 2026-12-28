@@ -262,7 +262,8 @@ def fill(url, profile, address, extra=False, listing=''):
               'if it needs anything not listed above (never give an ID document or Social Security number), an account or '
               'payment, shows a CAPTCHA or bot check, or asks you to agree to marketing or a new account. Report submitted=true only if the page confirmed it '
               'received the request, and say in the note if a confirmation email must be clicked. If the form emails a code to '
-              'that address and asks for it, call get_code and type what it returns.'
+              'that address and asks for it, call get_code and type what it returns. If it emails a link to continue, call get_code '
+              'too, open the link it returns and carry on with the form.'
               % (url, json.dumps(given), ' The record to remove is ' + listing + '.' if listing else ''))
     try:
         codes = {'command': sys.executable, 'args': [str(Path(__file__).resolve().with_name('codes.py')), address,
