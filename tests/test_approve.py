@@ -32,6 +32,7 @@ class ApprovalTests(unittest.TestCase):
         done = patch.object(approve, 'mark_done', lambda *a: None)
         done.start()
         self.addCleanup(done.stop)
+        self.real_triage = approve.triage.run
         read = patch.object(approve.triage, 'run', lambda *a, **k: None)
         read.start()
         self.addCleanup(read.stop)
@@ -233,6 +234,54 @@ class ApprovalTests(unittest.TestCase):
             self.assertEqual(sent, [])
             self.reply('yes')
         self.assertEqual(sent, ['privacy@alpha.example.com'])
+
+    def test_no_deletes_a_draft_and_nothing_a_broker_wants_is_dropped_quietly(self):
+        state = storage.load()
+        ref, request = next(iter(state['requests'].items()))
+        request.update(state='sent', sent_at=approve.time.time())
+        kept = {'seen': [], 'drafts': {}}
+        raw = b'From: privacy@alpha.example.com\nSubject: more\nMessage-ID: <q@x>\n\nWhich email?'
+        message = approve.email.message_from_bytes(raw, policy=approve.email.policy.default)
+        def act(said):
+            with patch.object(approve.triage, 'ask', lambda prompt: said):
+                approve.triage.act(state, kept, ME, message, raw, [])
+        state['mail'] = [{'ref': ref, 'label': 'reminder', 'subject': 's', 'body': 'b'}]
+        act({'action': 'reply', 'reason': 'they ask which email', 'reply': 'This one.'})
+        act({'action': 'form', 'reason': 'use our form', 'form_url': 'https://example.net/f'})
+        self.assertEqual(kept['drafts'], {})
+        self.assertEqual(['waiting for your yes' in state['to_read'][0], 'web form' in state['to_read'][1]], [True, True])
+        state['mail'] = []
+        act({'action': 'reply', 'reason': 'they ask which email', 'reply': 'This one.'})
+        storage.save(state)
+        approve.triage.save(kept)
+        with patch.object(approve, 'replies_from', lambda *a: []):
+            approve.daily()
+            self.reply('no')
+        self.assertEqual(approve.triage.load()['drafts'], {})
+
+    def test_one_unreadable_mail_does_not_stop_the_mail_after_it(self):
+        state = storage.load()
+        next(iter(state['requests'].values())).update(state='sent', sent_at=approve.time.time())
+        inbox = [b'From: privacy@alpha.example.com\nMessage-ID: <%d@x>\n\nHi' % i for i in (1, 2)]
+        class Box:
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def login(self, *a): pass
+            def list(self): return 'OK', []
+            def select(self, *a, **k): return 'OK', []
+            def search(self, *a): return 'OK', [b'0 1']
+            def fetch(self, number, what): return 'OK', [(b'', inbox[int(number)])]
+        def act(state, kept, account, message, raw, notes):
+            if '<1@x>' in message['Message-ID']:
+                raise ValueError('bad')
+            return True
+        notes = []
+        mailbox = [(ME, 'imap.example.com', {'user': ME}, 'x')]
+        with patch.object(approve.triage, 'act', act), patch.object(approve.triage, 'mailboxes', lambda p: mailbox), \
+                patch.object(approve.triage.inbound, 'reach', lambda *a: Box()):
+            self.real_triage(state, notes, 'approver@example.org')
+        self.assertEqual(approve.triage.load()['seen'], [ME + ' <2@x>'])
+        self.assertIn('tried again', notes[0])
 
     def test_form_link_must_be_the_brokers_or_a_request_service(self):
         page = approve.webforms.form_page

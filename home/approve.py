@@ -432,6 +432,7 @@ def check():
                     out.write(json.dumps(pending).encode())
                 continue
             chosen = [pending['items'][n - 1] for n in sorted(numbers)]
+            triage.discard({label for n, (_, label, _) in enumerate(pending['items'], 1) if n not in numbers})
             # Only what still reads exactly as it did in your email.
             drafts = triage.items(state)
             now = {(i['ref'], i['label']): digest(i) for i in records.unsent(state) + form_items(state) + drafts}

@@ -60,6 +60,14 @@ def items(state):
             for label, d in load()['drafts'].items() if d['ref'] in state['requests']]
 
 
+def discard(labels):
+    """Drafts you said no to."""
+    kept = load()
+    if set(labels) & set(kept['drafts']):
+        kept['drafts'] = {k: d for k, d in kept['drafts'].items() if k not in labels}
+        save(kept)
+
+
 def text_of(message):
     part = message.get_body(('plain', 'html'))
     body = part.get_content() if part else ''
@@ -111,12 +119,21 @@ def act(state, kept, account, message, raw, notes):
     links = links_in(message)
     said = ask(PROMPT % (json.dumps(mine), broker['name'], ref, request['state'], '\n'.join(links) or 'none', sender, subject, body[:6000]))
     action = said['action']
-    if action == 'reply' and said.get('reply', '').strip() and not any(m['ref'] == ref for m in state.get('mail', [])):
+    queued = any(m['ref'] == ref for m in state.get('mail', []))
+
+    def tell(what):
+        state.setdefault('to_read', []).append('%s (mail from %s to %s): %s' % (broker['name'], sender, account, what))
+
+    if action == 'reply' and said.get('reply', '').strip() and not queued:
         label = 'draft-' + hashlib.sha256(raw).hexdigest()[:10]
         kept['drafts'] = {k: d for k, d in kept['drafts'].items() if d['ref'] != ref}  # the newest mail wins
         kept['drafts'][label] = {'ref': ref, 'to': sender, 'account': account, 'why': said['reason'],
                                  'subject': subject if subject.lower().startswith('re:') else 'Re: ' + subject,
                                  'body': said['reply'].strip(), 'thread': str(message['Message-ID'] or '').strip()}
+    elif action == 'reply':
+        tell('they want an answer, and %s. %s' % (
+            'another email to them is already waiting for your yes, so none was drafted' if queued else 'none could be drafted',
+            said['reason']))
     elif action == 'form':
         url = said.get('form_url', '')
         submitted = any('submitted' in line for line in request.get('log', []))
@@ -128,12 +145,14 @@ def act(state, kept, account, message, raw, notes):
             found[ref] = {'ref': ref, 'broker': broker['name'], 'url': url, 'start': url}
             forms.save(found)
             state['asked_forms'] = [r for r in state.get('asked_forms', []) if r != ref]
+        elif request['state'] != 'form':  # one already waiting for you is on your list of forms
+            tell('they point to a web form that was not added to your list, so check their mail. ' + said['reason'])
     elif action == 'confirm':
         for url in verify.links(message, own)[:2]:
             done = verify.follow(url)
             notes.append('%s confirmation link %s: %s' % (broker['name'], 'confirmed' if done['submitted'] else 'NOT confirmed', done['note']))
     elif action == 'you':
-        state.setdefault('to_read', []).append('%s (mail from %s to %s): %s' % (broker['name'], sender, account, said['reason']))
+        tell(said['reason'])
     return True
 
 
@@ -151,6 +170,7 @@ def run(state, notes, approver, connect=None):
     if not sent:
         return
     since = inbound.imap_day(min(sent) - 86400)
+    failed = 0
     for account, host, options, secret in mailboxes(profile):
         try:
             with inbound.reach(connect, host, options) as box:
@@ -171,8 +191,17 @@ def run(state, notes, approver, connect=None):
                         raw = next((p[1] for p in box.fetch(number, '(BODY.PEEK[])')[1] if isinstance(p, tuple)), None)
                         if raw is None:
                             continue
-                        if act(state, kept, account, email.message_from_bytes(raw, policy=email.policy.default), raw, notes):
-                            left -= 1
+                        try:
+                            if act(state, kept, account, email.message_from_bytes(raw, policy=email.policy.default), raw, notes):
+                                left -= 1
+                        except Exception as problem:  # left unseen, and the mail after it is still read
+                            failed, left = failed + 1, left - 1
+                            note = 'Could not read a mail from %s to %s (%s); it will be tried again.' % (sender, account, type(problem).__name__)
+                            if note not in notes:
+                                notes.append(note)
+                            if failed >= 3:  # more likely Claude than the mail
+                                raise
+                            continue
                         kept['seen'].append(mark)
                         save(kept)
                         storage.save(state)

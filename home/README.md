@@ -11,7 +11,8 @@ A reply the tool cannot read is shown to Claude, with no tools, which only picks
 
 ## Broker mail
 
-`triage.py` has Claude, with no tools, read broker mail from both mailboxes. Answers it drafts wait for your `yes`.
+`triage.py` has Claude, with no tools, read broker mail from both mailboxes. Answers it drafts wait for your `yes`; `no` deletes them.
+What it cannot act on is listed for you to read.
 
 ## Web forms
 
